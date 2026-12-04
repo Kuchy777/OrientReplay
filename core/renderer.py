@@ -1,7 +1,7 @@
 from geopy.distance import geodesic
 
 MAX_GAP_S = 10
-SMOOTH_WINDOW_S = 5
+SPEED_WINDOW_S = 5
 
 SPEED_CLASSES = [
     (4.0, "green", "< 4 km/h (marsz)"),
@@ -18,26 +18,20 @@ def speed_color(speed):
             return color
 
 
-def smooth_positions(points):
-    intervals = sorted((points[i]["time"] - points[i - 1]["time"]).total_seconds() for i in range(1, len(points)))
-    typical_interval = max(intervals[len(intervals) // 2], 1.0)
-    half = max(1, round(SMOOTH_WINDOW_S / typical_interval)) // 2
-
+def speed_windows(times):
     segments = [[0]]
-    for i in range(1, len(points)):
-        if (points[i]["time"] - points[i - 1]["time"]).total_seconds() > MAX_GAP_S:
+    for i in range(1, len(times)):
+        if times[i] - times[i - 1] > MAX_GAP_S:
             segments.append([])
         segments[-1].append(i)
 
-    smoothed = [None] * len(points)
+    windows = [None] * len(times)
     for segment in segments:
-        for k, i in enumerate(segment):
-            window = segment[max(0, k - half):k + half + 1]
-            smoothed[i] = (
-                sum(points[j]["lat"] for j in window) / len(window),
-                sum(points[j]["lon"] for j in window) / len(window),
-            )
-    return smoothed
+        for i in segment:
+            before = [j for j in segment if times[j] <= times[i] - SPEED_WINDOW_S / 2]
+            after = [j for j in segment if times[j] >= times[i] + SPEED_WINDOW_S / 2]
+            windows[i] = (before[-1] if before else segment[0], after[0] if after else segment[-1])
+    return windows
 
 
 class Runner:
@@ -45,24 +39,29 @@ class Runner:
         self.name = name
         self.color = color
         self.processed_points = []
-        start_time = points[0]["time"]
-        smoothed = smooth_positions(points)
+        times = [(p["time"] - points[0]["time"]).total_seconds() for p in points]
+        windows = speed_windows(times)
         distance_total = 0.0
 
-        for i in range(len(points)):
-            p = points[i]
+        for i, p in enumerate(points):
             x, y = transform.gps_to_pixel(p["lat"], p["lon"])
+            a, b = windows[i]
+            if a == b and i > 0:
+                a, b = i - 1, i
             speed_kmh = 0.0
+            if b > a and times[b] > times[a]:
+                distance = geodesic((points[a]["lat"], points[a]["lon"]), (points[b]["lat"], points[b]["lon"])).meters
+                speed_kmh = distance / (times[b] - times[a]) * 3.6
 
             if i > 0:
-                distance = geodesic(smoothed[i - 1], smoothed[i]).meters
-                distance_total += distance
-                time_diff = (p["time"] - points[i - 1]["time"]).total_seconds() / 3600.0
-                if time_diff > 0:
-                    speed_kmh = distance / 1000.0 / time_diff
+                dt = times[i] - times[i - 1]
+                if dt > MAX_GAP_S:
+                    distance_total += geodesic((points[i - 1]["lat"], points[i - 1]["lon"]), (p["lat"], p["lon"])).meters
+                else:
+                    distance_total += speed_kmh / 3.6 * dt
 
             self.processed_points.append({
-                "t": (p["time"] - start_time).total_seconds(),
+                "t": times[i],
                 "coords": (x, y),
                 "speed": speed_kmh
             })
