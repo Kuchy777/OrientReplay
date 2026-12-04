@@ -35,22 +35,34 @@ class CalibrationWindow:
         ttk.Button(toolbar, text="Wczytaj mapę", command=self.load_map).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Wczytaj kalibrację", command=self.load_calibration).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(toolbar, text="Zapisz kalibrację", command=self.save_calibration).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
-        ttk.Button(toolbar, text="Cofnij ostatni punkt", command=self.undo_point).pack(side=tk.LEFT)
-        ttk.Button(toolbar, text="Resetuj kalibrację", command=self.reset_calibration).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(toolbar, text="Zatwierdź kalibrację", style="Accent.TButton",
                    command=self.start_player).pack(side=tk.RIGHT)
 
         self.status_label = ttk.Label(self.master, padding=(8, 4))
         self.status_label.pack(side=tk.BOTTOM, fill=tk.X)
 
-        self.scroll_x = ttk.Scrollbar(self.master, orient=tk.HORIZONTAL)
-        self.scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
-        self.scroll_y = ttk.Scrollbar(self.master, orient=tk.VERTICAL)
-        self.scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        side = ttk.Frame(self.master, padding=(0, 6, 6, 0))
+        side.pack(side=tk.RIGHT, fill=tk.Y)
+        points_box = ttk.LabelFrame(side, text="Punkty kalibracyjne", padding=6)
+        points_box.pack(fill=tk.X)
+        self.point_list = tk.Listbox(points_box, exportselection=False, width=30, height=3,
+                                     activestyle="none", font=("Segoe UI", 10), selectbackground="#cce4f7")
+        self.point_list.pack(fill=tk.X)
+        self.point_list.bind("<<ListboxSelect>>", lambda event: self._draw_markers())
+        self.point_list.bind("<Double-Button-1>", lambda event: self.edit_point())
+        buttons = ttk.Frame(points_box)
+        buttons.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(buttons, text="Edytuj", command=self.edit_point).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(buttons, text="Usuń", command=self.delete_point).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
 
-        self.canvas = tk.Canvas(self.master, bg="#e6e6e6", highlightthickness=0)
-        self.canvas.pack(fill=tk.BOTH, expand=True, padx=(6, 0), pady=6)
+        map_frame = ttk.Frame(self.master, padding=(6, 6, 6, 0))
+        map_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.scroll_x = ttk.Scrollbar(map_frame, orient=tk.HORIZONTAL)
+        self.scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
+        self.scroll_y = ttk.Scrollbar(map_frame, orient=tk.VERTICAL)
+        self.scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas = tk.Canvas(map_frame, bg="#e6e6e6", highlightthickness=0, cursor="crosshair")
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.scroll_x.config(command=self.canvas.xview)
         self.scroll_y.config(command=self.canvas.yview)
         self.canvas.configure(xscrollcommand=self.scroll_x.set, yscrollcommand=self.scroll_y.set)
@@ -68,7 +80,7 @@ class CalibrationWindow:
         elif n < 3:
             text = f"Punkty kalibracyjne: {n}/3 — kliknij prawym przyciskiem myszy na mapie, aby dodać punkt."
         else:
-            text = "Punkty kalibracyjne: 3/3 — mapa skalibrowana. Prawy klik na znaczniku usuwa punkt."
+            text = "Punkty kalibracyjne: 3/3 — mapa skalibrowana. Punkty możesz edytować lub usuwać na liście po prawej."
         self.status_label.config(text=text)
 
     def _on_zoom(self, event):
@@ -113,15 +125,15 @@ class CalibrationWindow:
         if len(self.calibration_points) >= 3:
             messagebox.showinfo("Informacja",
                                 "Wprowadzono już 3 punkty kalibracyjne.\n"
-                                "Aby zmienić punkt, kliknij prawym przyciskiem myszy na jego znaczniku i go usuń.",
+                                "Aby zmienić punkt, edytuj go lub usuń na liście po prawej.",
                                 parent=self.master)
             return
 
         self._show_gps_dialog(canvas_x / self.zoom_level, canvas_y / self.zoom_level)
 
-    def _show_gps_dialog(self, real_x, real_y):
+    def _show_gps_dialog(self, px, py, index=None):
         dialog = tk.Toplevel(self.master)
-        dialog.title("Współrzędne punktu kalibracyjnego")
+        dialog.title("Współrzędne punktu kalibracyjnego" if index is None else f"Edycja punktu nr {index + 1}")
         dialog.transient(self.master)
         dialog.resizable(False, False)
 
@@ -134,6 +146,10 @@ class CalibrationWindow:
         lon_entry = ttk.Entry(frame, width=22)
         lon_entry.grid(row=1, column=1, pady=2)
 
+        if index is not None:
+            lat_entry.insert(0, str(self.calibration_points[index]["lat"]))
+            lon_entry.insert(0, str(self.calibration_points[index]["lon"]))
+
         def confirm(event=None):
             try:
                 lat = float(lat_entry.get().replace(",", "."))
@@ -141,14 +157,22 @@ class CalibrationWindow:
             except ValueError:
                 messagebox.showerror("Błąd", "Nieprawidłowe współrzędne. Wpisz liczby, np. 50.0412.", parent=dialog)
                 return
-            self.calibration_points.append({"px": real_x, "py": real_y, "lat": lat, "lon": lon})
+            point = {"px": px, "py": py, "lat": lat, "lon": lon}
+            if index is None:
+                self.calibration_points.append(point)
+            else:
+                self.calibration_points[index] = point
             dialog.destroy()
             self._after_points_changed()
+            if index is not None:
+                self.point_list.selection_set(index)
+                self._draw_markers()
 
         buttons = ttk.Frame(frame)
         buttons.grid(row=2, column=0, columnspan=2, pady=(10, 0), sticky="e")
         ttk.Button(buttons, text="Anuluj", command=dialog.destroy).pack(side=tk.RIGHT)
-        ttk.Button(buttons, text="Dodaj punkt", command=confirm).pack(side=tk.RIGHT, padx=(0, 4))
+        ttk.Button(buttons, text="Dodaj punkt" if index is None else "Zapisz",
+                   command=confirm).pack(side=tk.RIGHT, padx=(0, 4))
 
         dialog.bind("<Return>", confirm)
         dialog.bind("<Escape>", lambda event: dialog.destroy())
@@ -159,30 +183,45 @@ class CalibrationWindow:
         self.transform = AffineTransform()
         if len(self.calibration_points) == 3:
             self._compute_transform()
+        self._refresh_point_list()
         self._draw_markers()
         self._update_status()
 
+    def _refresh_point_list(self):
+        self.point_list.delete(0, tk.END)
+        for idx, point in enumerate(self.calibration_points):
+            color = MARKER_COLORS[idx % len(MARKER_COLORS)]
+            self.point_list.insert(tk.END, f"{idx + 1}.  {point['lat']:.6f}, {point['lon']:.6f}")
+            self.point_list.itemconfig(tk.END, fg=color, selectforeground=color)
+
     def _draw_markers(self):
         self.canvas.delete("marker")
+        selected = self.point_list.curselection()
         for idx, point in enumerate(self.calibration_points):
             color = MARKER_COLORS[idx % len(MARKER_COLORS)]
             cx = point["px"] * self.zoom_level
             cy = point["py"] * self.zoom_level
-            self.canvas.create_oval(cx - 6, cy - 6, cx + 6, cy + 6, fill=color, outline="white", width=2, tags="marker")
+            r = 9 if idx in selected else 6
+            outline = "black" if idx in selected else "white"
+            self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline=outline, width=2, tags="marker")
             self.canvas.create_text(cx + 12, cy, text=str(idx + 1), fill=color, anchor="w",
                                     font=("Segoe UI", 11, "bold"), tags="marker")
 
-    def undo_point(self):
-        if self.calibration_points:
-            self.calibration_points.pop()
-            self._after_points_changed()
-
-    def reset_calibration(self):
-        if not self.calibration_points:
+    def edit_point(self):
+        selected = self.point_list.curselection()
+        if not selected:
+            messagebox.showinfo("Edytuj punkt", "Zaznacz punkt na liście.", parent=self.master)
             return
-        if messagebox.askyesno("Resetuj kalibrację", "Usunąć wszystkie punkty kalibracyjne?", parent=self.master):
-            self.calibration_points = []
-            self._after_points_changed()
+        point = self.calibration_points[selected[0]]
+        self._show_gps_dialog(point["px"], point["py"], selected[0])
+
+    def delete_point(self):
+        selected = self.point_list.curselection()
+        if not selected:
+            messagebox.showinfo("Usuń punkt", "Zaznacz punkt na liście.", parent=self.master)
+            return
+        self.calibration_points.pop(selected[0])
+        self._after_points_changed()
 
     def save_calibration(self):
         if len(self.calibration_points) < 3:

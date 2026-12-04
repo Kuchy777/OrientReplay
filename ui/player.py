@@ -5,6 +5,9 @@ from PIL import Image, ImageDraw, ImageTk
 from core.gpx_parser import parse_gpx_file
 from core.renderer import Runner, SPEED_CLASSES
 from ui.calibration import CalibrationWindow
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from core.renderer import Runner, SPEED_CLASSES, MAX_GAP_S
 
 RUNNER_COLORS = ["red", "blue", "magenta", "cyan", "darkorange", "black", "darkgreen", "saddlebrown"]
 FRAME_MS = 100
@@ -56,7 +59,7 @@ class PlayerWindow:
         ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
         ttk.Button(toolbar, text="Statystyki", command=self.show_stats).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Eksport do PNG", command=self.export_png).pack(side=tk.LEFT, padx=(4, 0))
-
+        ttk.Button(toolbar, text="Wykres prędkości", command=self.show_speed_chart).pack(side=tk.LEFT, padx=(4, 0))
         playback = ttk.Frame(self.master, padding=6)
         playback.pack(side=tk.BOTTOM, fill=tk.X)
         self.play_button = ttk.Button(playback, text="▶", width=4, command=self.pause_play)
@@ -306,7 +309,7 @@ class PlayerWindow:
         selected = self._selected_runners()
         use_speed_colors = len(selected) == 1
         for runner in selected:
-            lines, position = runner.segments(self.elapsed, use_speed_colors)
+            lines, position = runner.segments(runner.duration, use_speed_colors)
             for color, coords in lines:
                 draw.line(coords, fill=color, width=width, joint="curve")
             if position is not None:
@@ -353,3 +356,39 @@ class PlayerWindow:
             ] + zone_percent + [gaps]
             table.insert("", tk.END, values=values, tags=(runner.color,))
             table.tag_configure(runner.color, foreground=runner.color)
+
+    def show_speed_chart(self):
+        selected = self._selected_runners()
+        if not selected:
+            messagebox.showinfo("Wykres prędkości", "Zaznacz zawodników na liście.")
+            return
+
+        window = tk.Toplevel(self.master)
+        window.title("Wykres prędkości")
+        figure = Figure(figsize=(9, 4), dpi=100)
+        ax = figure.add_subplot()
+
+        for runner in selected:
+            points = runner.processed_points
+            times = [p["t"] / 60 for p in points]
+            speeds = [float("nan") if i == 0 or points[i]["t"] - points[i - 1]["t"] > MAX_GAP_S else p["speed"]
+                      for i, p in enumerate(points)]
+            ax.plot(times, speeds, color=runner.color, linewidth=1.2, label=runner.name)
+
+        top = ax.get_ylim()[1]
+        lower = 0.0
+        for limit, color, _ in SPEED_CLASSES:
+            ax.axhspan(lower, min(limit, top), color=color, alpha=0.12, zorder=0)
+            lower = limit
+        ax.set_ylim(0, top)
+        ax.set_xlim(0, self.end / 60)
+        ax.set_xlabel("Czas [min]")
+        ax.set_ylabel("Prędkość [km/h]")
+        ax.grid(alpha=0.3)
+        ax.legend(loc="upper right")
+        figure.tight_layout()
+
+        canvas = FigureCanvasTkAgg(figure, master=window)
+        NavigationToolbar2Tk(canvas, window)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        canvas.draw()
