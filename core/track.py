@@ -46,8 +46,6 @@ class Runner:
         for i, p in enumerate(points):
             x, y = transform.gps_to_pixel(p["lat"], p["lon"])
             a, b = windows[i]
-            if a == b and i > 0:
-                a, b = i - 1, i
             speed_kmh = 0.0
             if b > a and times[b] > times[a]:
                 distance = geodesic((points[a]["lat"], points[a]["lon"]), (points[b]["lat"], points[b]["lon"])).meters
@@ -116,13 +114,3 @@ class Runner:
             lines.append((current_color, current_line))
 
         return lines, visible[-1]["coords"]
-
-    def draw(self, canvas, elapsed, zoom_level, use_speed_colors):
-        lines, position = self.segments(elapsed, use_speed_colors)
-        for color, coords in lines:
-            canvas.create_line([c * zoom_level for c in coords], fill=color, width=3, tags="runner_path")
-
-        if position is not None:
-            x = position[0] * zoom_level
-            y = position[1] * zoom_level
-            canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=self.color, outline="black", width=2, tags="runner_path")

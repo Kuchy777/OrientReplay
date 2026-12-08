@@ -3,11 +3,10 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageTk
 from core.gpx_parser import parse_gpx_file
-from core.renderer import Runner, SPEED_CLASSES
 from ui.calibration import CalibrationWindow
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-from core.renderer import Runner, SPEED_CLASSES, MAX_GAP_S
+from core.track import Runner, SPEED_CLASSES, MAX_GAP_S
 
 RUNNER_COLORS = ["red", "blue", "magenta", "cyan", "darkorange", "black", "darkgreen", "saddlebrown"]
 FRAME_MS = 100
@@ -156,7 +155,7 @@ class PlayerWindow:
             self.runner_list.selection_set(tk.END)
 
         if failed:
-            messagebox.showerror("Błąd", "Nie udało się wczytać tras (brak pliku GPX ze znacznikami czasu):\n"
+            messagebox.showerror("Błąd", "Nie udało się wczytać tras (plik uszkodzony lub bez znaczników czasu):\n"
                                  + "\n".join(failed))
         self._update_end()
         self._on_selection_change()
@@ -231,8 +230,15 @@ class PlayerWindow:
         self.canvas.delete("runner_path")
         selected = self._selected_runners()
         use_speed_colors = len(selected) == 1
+        z = self.zoom_level
         for runner in selected:
-            runner.draw(self.canvas, self.elapsed, self.zoom_level, use_speed_colors)
+            lines, position = runner.segments(self.elapsed, use_speed_colors)
+            for color, coords in lines:
+                self.canvas.create_line([c * z for c in coords], fill=color, width=3, tags="runner_path")
+            if position is not None:
+                x, y = position[0] * z, position[1] * z
+                self.canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=runner.color,
+                                        outline="black", width=2, tags="runner_path")
         self.time_label.config(text=f"{format_time(self.elapsed)} / {format_time(self.end)}")
 
     #widok mapy
