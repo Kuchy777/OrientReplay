@@ -241,8 +241,12 @@ class CalibrationWindow:
             filetypes=[("Pliki kalibracji (JSON)", "*.json"), ("Wszystkie pliki", "*.*")],
         )
         if save_path:
-            with open(save_path, "w", encoding="utf-8") as f:
-                json.dump(calibration_data, f, indent=4)
+            try:
+                with open(save_path, "w", encoding="utf-8") as f:
+                    json.dump(calibration_data, f, indent=4)
+            except OSError as error:
+                messagebox.showerror("Błąd", f"Nie udało się zapisać pliku:\n{error}", parent=self.master)
+                return
             messagebox.showinfo("Zapisano", f"Kalibracja zapisana w pliku:\n{save_path}", parent=self.master)
 
     def _compute_transform(self):
@@ -270,8 +274,12 @@ class CalibrationWindow:
         try:
             with open(load_path, "r", encoding="utf-8") as f:
                 calibration_data = json.load(f)
-            points = calibration_data["calibration_points"]
-        except (OSError, ValueError, KeyError):
+            points = [{"px": float(p["px"]), "py": float(p["py"]),
+                       "lat": float(p["lat"]), "lon": float(p["lon"])}
+                      for p in calibration_data["calibration_points"]]
+            if len(points) != 3:
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError):
             messagebox.showerror("Błąd", "Nie udało się odczytać pliku kalibracji.", parent=self.master)
             return
 

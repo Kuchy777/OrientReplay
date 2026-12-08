@@ -3,3 +3,4 @@ geopy
 numpy
 affine
 Pillow
+matplotlib
