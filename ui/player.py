@@ -296,8 +296,13 @@ class PlayerWindow:
         if self.original_image is None:
             messagebox.showerror("Błąd", "Najpierw wczytaj i skalibruj mapę.")
             return
+        selected = self._selected_runners()
+        if not selected:
+            messagebox.showinfo("Eksport do PNG", "Zaznacz zawodników na liście.")
+            return
         path = filedialog.asksaveasfilename(title="Eksport do PNG", defaultextension=".png",
                                             filetypes=[("Obraz PNG", "*.png")])
+        
         if not path:
             return
 
@@ -312,7 +317,6 @@ class PlayerWindow:
 
         draw = ImageDraw.Draw(image)
         width = max(3, round(min(image.size) / 400))
-        selected = self._selected_runners()
         use_speed_colors = len(selected) == 1
         for runner in selected:
             lines, position = runner.segments(runner.duration, use_speed_colors)

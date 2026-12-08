@@ -312,6 +312,10 @@ class CalibrationWindow:
             self.load_map_file(map_file)
         except (OSError, ValueError) as error:
             messagebox.showerror("Błąd", f"Nie udało się wczytać mapy:\n{error}", parent=self.master)
+            return
+        self.calibration_points = []
+        self._after_points_changed()
+        
 
     def start_player(self):
         if self.original_image is None:
