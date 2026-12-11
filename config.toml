@@ -1,0 +1,43 @@
+# Plik konfiguracyjny aplikacji OrientReplay.
+# Po zmianie zapisz plik i uruchom aplikację ponownie.
+# Aby przywrócić ustawienia domyślne, usuń ten plik – zostanie utworzony od nowa.
+# Kolory: nazwy angielskie (np. "red") lub zapis szesnastkowy (np. "#ff0000").
+
+# Jednostka prędkości w legendzie i na wykresach: "km/h" albo "min/km" (tempo)
+speed_unit = "km/h"
+
+# Odstęp między punktami trasy [s], powyżej którego zapis uznawany jest za przerwę
+max_gap_s = 10
+
+# Szerokość okna czasowego [s], na którym wyznaczana jest prędkość
+speed_window_s = 5
+
+# Kolory kolejnych wczytywanych zawodników
+runner_colors = ["red", "blue", "magenta", "cyan", "darkorange", "black", "darkgreen", "saddlebrown"]
+
+# Strefy prędkości, od najwolniejszej. Liczbę stref można zmieniać.
+# max_kmh – górna granica strefy w km/h (ostatnia strefa: inf, czyli bez ograniczenia)
+[[speed_zones]]
+name = "marsz"
+max_kmh = 4
+color = "#00ff00"
+
+[[speed_zones]]
+name = "trucht"
+max_kmh = 8
+color = "#ffff00"
+
+[[speed_zones]]
+name = "bieg"
+max_kmh = 12
+color = "#ffa500"
+
+[[speed_zones]]
+name = "szybki bieg"
+max_kmh = 16
+color = "#ff0000"
+
+[[speed_zones]]
+name = "sprint"
+max_kmh = inf
+color = "#a020f0"

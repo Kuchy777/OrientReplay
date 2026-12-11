@@ -1,21 +1,54 @@
+from bisect import bisect_right
 from geopy.distance import geodesic
+from core.config import CONFIG
 
-MAX_GAP_S = 10
-SPEED_WINDOW_S = 5
-
-SPEED_CLASSES = [
-    (4.0, "green", "< 4 km/h (marsz)"),
-    (8.0, "yellow", "4 - 8 km/h (trucht)"),
-    (12.0, "orange", "8 - 12 km/h (bieg)"),
-    (16.0, "red", "12 - 16 km/h (szybki bieg)"),
-    (float("inf"), "purple", "> 16 km/h (sprint)"),
-]
+MAX_GAP_S = CONFIG["max_gap_s"]
+SPEED_WINDOW_S = CONFIG["speed_window_s"]
+SPEED_CLASSES = CONFIG["speed_zones"]
+SPEED_UNIT = CONFIG["speed_unit"]
+DATA_FIELDS = ("ele", "hr", "atemp")
+PACE_MAX = 30.0  
 
 
 def speed_color(speed):
     for limit, color, _ in SPEED_CLASSES:
         if speed < limit:
             return color
+
+
+def speed_value(speed_kmh):
+    if SPEED_UNIT == "km/h":
+        return speed_kmh
+    return 60 / speed_kmh if speed_kmh > 60 / PACE_MAX else PACE_MAX
+
+
+def format_speed(speed_kmh):
+    if SPEED_UNIT == "km/h":
+        return f"{speed_kmh:g}"
+    seconds = round(speed_value(speed_kmh) * 60)
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def zone_labels():
+    slower, faster = ("<", ">") if SPEED_UNIT == "km/h" else (">", "<")
+    labels = []
+    lower = 0.0
+    for limit, _, name in SPEED_CLASSES:
+        if lower == 0:
+            text = f"{slower} {format_speed(limit)}"
+        elif limit == float("inf"):
+            text = f"{faster} {format_speed(lower)}"
+        else:
+            text = f"{format_speed(lower)} – {format_speed(limit)}"
+        labels.append(f"{text} {SPEED_UNIT} ({name})")
+        lower = limit
+    return labels
+
+
+def format_time(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
 def speed_windows(times):
@@ -35,9 +68,10 @@ def speed_windows(times):
 
 
 class Runner:
-    def __init__(self, name, points, transform, color):
+    def __init__(self, name, points, transform, color, path=None):
         self.name = name
         self.color = color
+        self.path = path
         self.processed_points = []
         times = [(p["time"] - points[0]["time"]).total_seconds() for p in points]
         windows = speed_windows(times)
@@ -61,9 +95,16 @@ class Runner:
             self.processed_points.append({
                 "t": times[i],
                 "coords": (x, y),
-                "speed": speed_kmh
+                "speed": speed_kmh,
+                "time": p["time"],
+                "lat": p["lat"],
+                "lon": p["lon"],
+                **{key: p.get(key) for key in DATA_FIELDS},
             })
 
+        self.times = times
+        self.available = {key for key in DATA_FIELDS
+                          if any(p[key] is not None for p in self.processed_points)}
         self.duration = self.processed_points[-1]["t"]
         self.distance = distance_total
         self._compute_stats()
@@ -80,6 +121,9 @@ class Runner:
                 self.gap_time += dt
             else:
                 self.zone_time[speed_color(self.processed_points[i]["speed"])] += dt
+
+    def index_at(self, elapsed):
+        return max(bisect_right(self.times, elapsed) - 1, 0)
 
     def segments(self, elapsed, use_speed_colors):
         visible = [p for p in self.processed_points if p["t"] <= elapsed]

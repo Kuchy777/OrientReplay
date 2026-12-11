@@ -1,21 +1,18 @@
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw
+from core.config import CONFIG, CONFIG_ERROR
 from core.gpx_parser import parse_gpx_file
+from core.track import Runner, SPEED_CLASSES, format_time, zone_labels
 from ui.calibration import CalibrationWindow
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-from core.track import Runner, SPEED_CLASSES, MAX_GAP_S
+from ui.charts import ChartStrip, show_chart_window
+from ui.map_view import MapView
+from ui.trim import TrimWindow
 
-RUNNER_COLORS = ["red", "blue", "magenta", "cyan", "darkorange", "black", "darkgreen", "saddlebrown"]
+RUNNER_COLORS = CONFIG["runner_colors"]
 FRAME_MS = 100
-
-
-def format_time(seconds):
-    minutes, seconds = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+SIDE_PANEL_WIDTH = 270
 
 
 def setup_style(master):
@@ -33,11 +30,14 @@ class PlayerWindow:
         self.master = master
         self.master.title("Odtwarzacz tras")
         self.master.minsize(900, 600)
+        self.master.protocol("WM_DELETE_WINDOW", self.close)
         setup_style(master)
 
         self.original_image = None
         self.transform = None
-        self.zoom_level = 1.0
+        self.calibration = None
+        self.trim_window = None
+        self.follow_choices = []
         self.speed = 1
         self.is_paused = True
         self.runners = []
@@ -46,9 +46,12 @@ class PlayerWindow:
         self._updating_timeline = False
 
         self._setup_ui()
+        if CONFIG_ERROR:
+            messagebox.showwarning("Konfiguracja", "Błąd w pliku konfiguracyjnym, użyto ustawień domyślnych:\n"
+                                   + CONFIG_ERROR)
         self._animate()
 
-    #=interfejs
+    #interfejs
 
     def _setup_ui(self):
         toolbar = ttk.Frame(self.master, padding=(6, 6, 6, 0))
@@ -58,9 +61,42 @@ class PlayerWindow:
         ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
         ttk.Button(toolbar, text="Statystyki", command=self.show_stats).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Eksport do PNG", command=self.export_png).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(toolbar, text="Wykres prędkości", command=self.show_speed_chart).pack(side=tk.LEFT, padx=(4, 0))
-        playback = ttk.Frame(self.master, padding=6)
-        playback.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Button(toolbar, text="Wykres", command=self.show_chart).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(toolbar, text="Przytnij ślad", command=self.open_trim).pack(side=tk.LEFT, padx=(4, 0))
+
+        vertical = ttk.PanedWindow(self.master, orient=tk.VERTICAL)
+        vertical.pack(fill=tk.BOTH, expand=True)
+        horizontal = ttk.PanedWindow(vertical, orient=tk.HORIZONTAL)
+        vertical.add(horizontal, weight=1)
+
+        self.map_view = MapView(horizontal, on_zoom=self._redraw, width=900, height=560)
+        horizontal.add(self.map_view, weight=1)
+        self.map_view.add_zoom_buttons(toolbar)
+        self.follow = tk.BooleanVar(value=False)
+        ttk.Checkbutton(toolbar, text="Śledź zawodnika", variable=self.follow, style="Toolbutton",
+                        command=self.map_view.reset_follow).pack(side=tk.LEFT, padx=(8, 0))
+        self.follow_combo = ttk.Combobox(toolbar, state="readonly", width=18)
+        self.follow_combo.pack(side=tk.LEFT, padx=(4, 0))
+        self.follow_combo.bind("<<ComboboxSelected>>", self._on_follow_choice)
+
+        side = ttk.Frame(horizontal, width=SIDE_PANEL_WIDTH, padding=(6, 6, 6, 0))
+        side.pack_propagate(False)
+        horizontal.add(side, weight=0)
+        runners_box = ttk.LabelFrame(side, text="Zawodnicy", padding=6)
+        runners_box.pack(fill=tk.X)
+        self.runner_list = tk.Listbox(runners_box, selectmode=tk.MULTIPLE, exportselection=False,
+                                      height=10, activestyle="none", font=("Segoe UI", 10))
+        self.runner_list.pack(fill=tk.X)
+        self.runner_list.bind("<<ListboxSelect>>", lambda event: self._on_selection_change())
+        ttk.Button(runners_box, text="Usuń zaznaczonych", command=self.remove_selected).pack(fill=tk.X, pady=(6, 0))
+
+        self.legend_frame = ttk.LabelFrame(side, text="Legenda", padding=6)
+        self.legend_frame.pack(fill=tk.X, pady=(10, 0))
+
+        bottom = ttk.Frame(vertical)
+        vertical.add(bottom, weight=0)
+        playback = ttk.Frame(bottom, padding=6)
+        playback.pack(side=tk.TOP, fill=tk.X)
         self.play_button = ttk.Button(playback, text="▶", width=4, command=self.pause_play)
         self.play_button.pack(side=tk.LEFT)
         self.timeline = ttk.Scale(playback, from_=0, to=1, orient=tk.HORIZONTAL, command=self._on_timeline)
@@ -75,57 +111,42 @@ class PlayerWindow:
         self.speed_label.pack(side=tk.LEFT)
         speed_scale.set(self.speed)
 
-        side = ttk.Frame(self.master, padding=(0, 6, 6, 0))
-        side.pack(side=tk.RIGHT, fill=tk.Y)
-        runners_box = ttk.LabelFrame(side, text="Zawodnicy", padding=6)
-        runners_box.pack(fill=tk.X)
-        self.runner_list = tk.Listbox(runners_box, selectmode=tk.MULTIPLE, exportselection=False,
-                                      width=26, height=10, activestyle="none", font=("Segoe UI", 10))
-        self.runner_list.pack(fill=tk.X)
-        self.runner_list.bind("<<ListboxSelect>>", lambda event: self._on_selection_change())
-        ttk.Button(runners_box, text="Usuń zaznaczonych", command=self.remove_selected).pack(fill=tk.X, pady=(6, 0))
-
-        self.legend_frame = ttk.LabelFrame(side, text="Legenda", padding=6)
-        self.legend_frame.pack(fill=tk.X, pady=(10, 0))
-
-        map_frame = ttk.Frame(self.master, padding=(6, 6, 6, 0))
-        map_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scroll_x = ttk.Scrollbar(map_frame, orient=tk.HORIZONTAL)
-        scroll_x.pack(side=tk.BOTTOM, fill=tk.X)
-        scroll_y = ttk.Scrollbar(map_frame, orient=tk.VERTICAL)
-        scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
-        self.canvas = tk.Canvas(map_frame, width=900, height=620, bg="#e6e6e6", highlightthickness=0)
-        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scroll_x.config(command=self.canvas.xview)
-        scroll_y.config(command=self.canvas.yview)
-        self.canvas.configure(xscrollcommand=scroll_x.set, yscrollcommand=scroll_y.set)
-        self.map_canvas_id = self.canvas.create_image(0, 0, anchor=tk.NW)
-
-        self.canvas.bind("<MouseWheel>", self._on_zoom)
-        self.canvas.bind("<ButtonPress-1>", self._drag_start)
-        self.canvas.bind("<B1-Motion>", self._drag_move)
+        self.chart = ChartStrip(bottom)
+        self.chart.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         self._update_legend()
 
-    #=mapa i trasy
+    def close(self):
+        if self.calibration is not None and not self.calibration.confirm_unsaved():
+            return
+        self.master.destroy()
+
+    #mapa i trasy
 
     def open_calibration(self):
-        CalibrationWindow(tk.Toplevel(self.master), on_done=self.set_map)
+        if self.calibration is None:
+            self.calibration = CalibrationWindow(tk.Toplevel(self.master), on_done=self.set_map)
+        else:
+            self.calibration.master.deiconify()
+            self.calibration.master.lift()
 
     def set_map(self, map_image, transform):
         self.transform = transform
         self.original_image = map_image
 
-        self.zoom_level = 1.0
         self.runners = []
         self.runner_list.delete(0, tk.END)
         self.is_paused = True
-        self._update_end()
+        self.play_button.config(text="▶")
+        self.map_view.set_image(map_image)
+        self._on_runners_change()
 
-        self.photo = ImageTk.PhotoImage(self.original_image)
-        self.canvas.itemconfig(self.map_canvas_id, image=self.photo)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._on_selection_change()
+    def _make_runner(self, path, color):
+        points = [p for p in parse_gpx_file(path) if p["time"] is not None]
+        if len(points) < 2:
+            raise ValueError("za mało punktów ze znacznikiem czasu")
+        name = os.path.splitext(os.path.basename(path))[0]
+        return Runner(name, points, self.transform, color, path)
 
     def load_gpx(self):
         if self.transform is None:
@@ -139,26 +160,38 @@ class PlayerWindow:
         failed = []
 
         for gpx_file in gpx_files:
-            name = os.path.splitext(os.path.basename(gpx_file))[0]
             try:
-                points = [p for p in parse_gpx_file(gpx_file) if p["time"] is not None]
+                runner = self._make_runner(gpx_file, self._next_color())
             except Exception:
-                points = []
-            if len(points) < 2:
-                failed.append(name)
+                failed.append(os.path.basename(gpx_file))
                 continue
 
-            color = self._next_color()
-            self.runners.append(Runner(name, points, self.transform, color))
-            self.runner_list.insert(tk.END, name)
-            self.runner_list.itemconfig(tk.END, fg=color, selectforeground=color)
+            self.runners.append(runner)
+            self.runner_list.insert(tk.END, runner.name)
+            self.runner_list.itemconfig(tk.END, fg=runner.color, selectforeground=runner.color)
             self.runner_list.selection_set(tk.END)
 
         if failed:
             messagebox.showerror("Błąd", "Nie udało się wczytać tras (plik uszkodzony lub bez znaczników czasu):\n"
                                  + "\n".join(failed))
-        self._update_end()
-        self._on_selection_change()
+        self._on_runners_change()
+
+    def replace_runner(self, old_runner, path):
+        if old_runner not in self.runners:
+            return
+        i = self.runners.index(old_runner)
+        try:
+            runner = self._make_runner(path, old_runner.color)
+        except Exception as error:
+            messagebox.showerror("Błąd", f"Nie udało się wczytać przyciętego śladu:\n{error}")
+            return
+        self.runners[i] = runner
+        self.runner_list.delete(i)
+        self.runner_list.insert(i, runner.name)
+        self.runner_list.itemconfig(i, fg=runner.color, selectforeground=runner.color)
+        self.runner_list.selection_set(i)
+        self._on_runners_change()
+        messagebox.showinfo("Przycinanie śladu", f"Zapisano i wczytano przycięty ślad:\n{path}")
 
     def remove_selected(self):
         indices = self.runner_list.curselection()
@@ -168,8 +201,7 @@ class PlayerWindow:
         for i in sorted(indices, reverse=True):
             self.runner_list.delete(i)
             del self.runners[i]
-        self._update_end()
-        self._on_selection_change()
+        self._on_runners_change()
 
     def _next_color(self):
         used = {r.color for r in self.runners}
@@ -178,11 +210,12 @@ class PlayerWindow:
                 return color
         return RUNNER_COLORS[len(self.runners) % len(RUNNER_COLORS)]
 
-    def _update_end(self):
+    def _on_runners_change(self):
         self.end = max((r.duration for r in self.runners), default=0.0)
         self.elapsed = min(self.elapsed, self.end)
         self.timeline.configure(to=max(self.end, 1))
         self._sync_timeline()
+        self._on_selection_change()
 
     #odtwarzanie
 
@@ -222,53 +255,54 @@ class PlayerWindow:
     def _selected_runners(self):
         return [self.runners[i] for i in self.runner_list.curselection()]
 
+    def _followed_runner(self):
+        i = self.follow_combo.current()
+        return self.follow_choices[i] if 0 <= i < len(self.follow_choices) else None
+
+    def _on_follow_choice(self, event):
+        self.follow.set(True)
+        self.map_view.reset_follow()
+
+    def _update_follow_choices(self):
+        current = self._followed_runner()
+        self.follow_choices = self._selected_runners()
+        self.follow_combo.configure(values=[r.name for r in self.follow_choices])
+        if current in self.follow_choices:
+            self.follow_combo.current(self.follow_choices.index(current))
+        elif self.follow_choices:
+            self.follow_combo.current(0)
+            self.map_view.reset_follow()
+        else:
+            self.follow_combo.set("")
+
     def _on_selection_change(self):
+        self._update_follow_choices()
         self._update_legend()
+        self.chart.plot(self._selected_runners(), self.end)
         self._redraw()
 
     def _redraw(self):
-        self.canvas.delete("runner_path")
+        canvas = self.map_view.canvas
+        canvas.delete("runner_path")
         selected = self._selected_runners()
         use_speed_colors = len(selected) == 1
-        z = self.zoom_level
+        z = self.map_view.zoom_level
+        followed = self._followed_runner() if self.follow.get() else None
         for runner in selected:
             lines, position = runner.segments(self.elapsed, use_speed_colors)
             for color, coords in lines:
-                self.canvas.create_line([c * z for c in coords], fill=color, width=3, tags="runner_path")
+                canvas.create_line([c * z for c in coords], fill=color, width=3, tags="runner_path")
             if position is not None:
                 x, y = position[0] * z, position[1] * z
-                self.canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=runner.color,
-                                        outline="black", width=2, tags="runner_path")
+                r = 9 if runner is followed else 6
+                canvas.create_oval(x - r, y - r, x + r, y + r, fill=runner.color,
+                                   outline="black", width=2, tags="runner_path")
+                if runner is followed:
+                    self.map_view.follow(*position)
+        self.chart.set_time(self.elapsed)
+        if self.trim_window is not None and self.trim_window.window.winfo_exists():
+            self.trim_window.set_time(self.elapsed)
         self.time_label.config(text=f"{format_time(self.elapsed)} / {format_time(self.end)}")
-
-    #widok mapy
-
-    def _drag_start(self, event):
-        self.canvas.scan_mark(event.x, event.y)
-
-    def _drag_move(self, event):
-        self.canvas.scan_dragto(event.x, event.y, gain=1)
-
-    def _on_zoom(self, event):
-        if self.original_image is None:
-            return
-        if event.delta > 0:
-            self.zoom_level *= 1.1
-        else:
-            self.zoom_level *= 0.9
-
-        self.zoom_level = max(0.1, min(self.zoom_level, 5.0))
-
-        new_size = (
-            int(self.original_image.width * self.zoom_level),
-            int(self.original_image.height * self.zoom_level),
-        )
-        resized_image = self.original_image.resize(new_size, Image.Resampling.LANCZOS)
-        self.photo = ImageTk.PhotoImage(resized_image)
-
-        self.canvas.itemconfig(self.map_canvas_id, image=self.photo)
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._redraw()
 
     def _update_legend(self):
         for widget in self.legend_frame.winfo_children():
@@ -277,7 +311,7 @@ class PlayerWindow:
         selected = self._selected_runners()
         if len(selected) == 1:
             self.legend_frame.config(text="Legenda prędkości")
-            rows = [(label, color) for _, color, label in SPEED_CLASSES]
+            rows = [(label, color) for label, (_, color, _) in zip(zone_labels(), SPEED_CLASSES)]
         else:
             self.legend_frame.config(text="Porównanie zawodników")
             rows = [(r.name, r.color) for r in selected]
@@ -290,7 +324,7 @@ class PlayerWindow:
             tk.Label(row, bg=color, width=3, relief=tk.SOLID, bd=1).pack(side=tk.LEFT)
             ttk.Label(row, text=text).pack(side=tk.LEFT, padx=6)
 
-    #eksport i statystyki
+    #eksport, statystyki, wykres, przycinanie
 
     def export_png(self):
         if self.original_image is None:
@@ -302,7 +336,7 @@ class PlayerWindow:
             return
         path = filedialog.asksaveasfilename(title="Eksport do PNG", defaultextension=".png",
                                             filetypes=[("Obraz PNG", "*.png")])
-        
+
         if not path:
             return
 
@@ -342,8 +376,8 @@ class PlayerWindow:
         window = tk.Toplevel(self.master)
         window.title("Statystyki biegu")
 
-        zones = [label.split(" (")[1].rstrip(")") for _, _, label in SPEED_CLASSES]
-        columns = ["Zawodnik", "Czas", "Dystans [km]", "Tempo [min/km]", "Prędkość [km/h]"] + [f"{z} [%]" for z in zones] + ["Przerwy GPS"]
+        columns = (["Zawodnik", "Czas", "Dystans [km]", "Tempo [min/km]", "Prędkość [km/h]"]
+                   + [f"{name} [%]" for _, _, name in SPEED_CLASSES] + ["Przerwy GPS"])
         table = ttk.Treeview(window, columns=columns, show="headings", height=len(self.runners))
         for column in columns:
             table.heading(column, text=column)
@@ -367,38 +401,19 @@ class PlayerWindow:
             table.insert("", tk.END, values=values, tags=(runner.color,))
             table.tag_configure(runner.color, foreground=runner.color)
 
-    def show_speed_chart(self):
+    def show_chart(self):
         selected = self._selected_runners()
         if not selected:
-            messagebox.showinfo("Wykres prędkości", "Zaznacz zawodników na liście.")
+            messagebox.showinfo("Wykres", "Zaznacz zawodników na liście.")
             return
+        show_chart_window(self.master, selected, self.chart.key(), self.end)
 
-        window = tk.Toplevel(self.master)
-        window.title("Wykres prędkości")
-        figure = Figure(figsize=(9, 4), dpi=100)
-        ax = figure.add_subplot()
-
-        for runner in selected:
-            points = runner.processed_points
-            times = [p["t"] / 60 for p in points]
-            speeds = [float("nan") if i == 0 or points[i]["t"] - points[i - 1]["t"] > MAX_GAP_S else p["speed"]
-                      for i, p in enumerate(points)]
-            ax.plot(times, speeds, color=runner.color, linewidth=1.2, label=runner.name)
-
-        top = ax.get_ylim()[1]
-        lower = 0.0
-        for limit, color, _ in SPEED_CLASSES:
-            ax.axhspan(lower, min(limit, top), color=color, alpha=0.12, zorder=0)
-            lower = limit
-        ax.set_ylim(0, top)
-        ax.set_xlim(0, self.end / 60)
-        ax.set_xlabel("Czas [min]")
-        ax.set_ylabel("Prędkość [km/h]")
-        ax.grid(alpha=0.3)
-        ax.legend(loc="upper right")
-        figure.tight_layout()
-
-        canvas = FigureCanvasTkAgg(figure, master=window)
-        NavigationToolbar2Tk(canvas, window)
-        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        canvas.draw()
+    def open_trim(self):
+        selected = self._selected_runners()
+        if len(selected) != 1:
+            messagebox.showinfo("Przycinanie śladu", "Zaznacz na liście jednego zawodnika.")
+            return
+        if self.trim_window is not None and self.trim_window.window.winfo_exists():
+            self.trim_window.window.destroy()
+        self.trim_window = TrimWindow(self.master, selected[0], self.replace_runner)
+        self.trim_window.set_time(self.elapsed)
